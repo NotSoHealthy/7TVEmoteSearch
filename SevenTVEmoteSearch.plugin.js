@@ -192,51 +192,72 @@ module.exports = class SevenTVEmoteSearch {
     clone.classList.add("seventv-expression-picker-container");
     clone.removeAttribute?.("aria-describedby");
 
-    // Find the clickable role button inside clone
-    const roleBtn = clone.querySelector('[role="button"]');
+    // Find the clickable role button inside the clone. On some Discord builds
+    // the container itself carries role="button", so handle both shapes.
+    const roleBtn = clone.matches('[role="button"]')
+      ? clone
+      : clone.querySelector('[role="button"]');
+
     if (roleBtn) {
       roleBtn.setAttribute("aria-label", "Open 7TV emote search");
       roleBtn.setAttribute("aria-haspopup", "dialog");
       roleBtn.setAttribute("aria-expanded", "false");
       roleBtn.removeAttribute("aria-controls");
 
-      // Remove existing handlers by replacing the node
-      const roleBtnClean = roleBtn.cloneNode(true);
-      roleBtn.replaceWith(roleBtnClean);
+      // Drop any handlers copied from the original GIF button. A freshly
+      // cloned node has none, so only descendant buttons need replacement.
+      let clickTarget = roleBtn;
+      if (roleBtn !== clone) {
+        clickTarget = roleBtn.cloneNode(true);
+        roleBtn.replaceWith(clickTarget);
+      }
 
-      roleBtnClean.addEventListener("click", (e) => {
+      const toggle = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        this.togglePopout(roleBtnClean);
-      });
+        this.togglePopout(clickTarget);
+      };
 
-      roleBtnClean.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          e.stopPropagation();
-          this.togglePopout(roleBtnClean);
-        }
+      clickTarget.addEventListener("click", toggle);
+
+      clickTarget.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") toggle(e);
       });
     }
 
-    // Replace the icon with 7TV
-    const iconHost =
+    // Replace the icon with an inline 7TV logo.
+    // The previous external favicon (https://7tv.app/favicon.ico) returns 404,
+    // and third-party images can also be blocked by Discord's CSP. An inline
+    // SVG always renders, and currentColor adapts to the active theme.
+    let iconHost =
       clone.querySelector('[class*="lottieIcon"]') ??
       clone.querySelector("svg")?.parentElement ??
-      clone.querySelector("svg") ??
       clone;
 
-    // Clear existing svg/lottie content
-    if (iconHost) iconHost.innerHTML = "";
+    // Never append markup inside an <svg> element - it won't be rendered.
+    if (iconHost instanceof SVGElement) {
+      iconHost = iconHost.parentElement ?? clone;
+    }
 
-    const img = document.createElement("img");
-    img.src = "https://7tv.app/favicon.ico";
-    img.width = 20;
-    img.height = 20;
-    img.alt = "7TV";
-    img.style.display = "block";
+    iconHost.innerHTML = "";
 
-    iconHost.appendChild(img);
+    const logo = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    logo.setAttribute("viewBox", "0 0 28 20");
+    logo.setAttribute("width", "20");
+    logo.setAttribute("height", "20");
+    logo.setAttribute("fill", "currentColor");
+    logo.setAttribute("aria-hidden", "true");
+    logo.setAttribute("focusable", "false");
+    logo.style.display = "block";
+    logo.innerHTML = [
+      '<g>',
+      '<path d="M20.7465 5.48825L21.9799 3.33745L22.646 2.20024L21.4125 0.0494437V0H14.8259L17.2928 4.3016L17.9836 5.48825H20.7465Z"/>',
+      '<path d="M7.15395 19.9258L14.5546 7.02104L15.4673 5.43884L13.0004 1.13724L12.3097 0.0247596H1.8995L0.666057 2.17556L0 3.31276L1.23344 5.46356V5.51301H9.12745L2.96025 16.267L2.09685 17.7998L3.33029 19.9506V20H7.15395"/>',
+      '<path d="M17.4655 19.9257H21.2398L26.1736 11.3225L27.037 9.83924L25.8036 7.68844V7.63899H22.0046L19.5377 11.9406L19.365 12.262L16.8981 7.96038L16.7255 7.63899L14.2586 11.9406L13.5679 13.1272L17.2682 19.5796L17.4655 19.9257Z"/>',
+      "</g>",
+    ].join("");
+
+    iconHost.appendChild(logo);
 
     return clone;
   }
