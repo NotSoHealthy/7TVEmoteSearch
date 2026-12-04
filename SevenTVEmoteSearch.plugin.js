@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.7.1
+ * @version 0.8.0
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -25,6 +25,7 @@ module.exports = class SevenTVEmoteSearch {
 
     this._cleanup = [];
     this._popoutEl = null;
+    this._popoutUI = null;
     this._lastAnchor = null;
     this._popoutResizeObserver = null;
     this._debounceTimer = null;
@@ -55,6 +56,9 @@ module.exports = class SevenTVEmoteSearch {
     } catch {
       // ignore
     }
+
+    this.injectStyles();
+    this.startThemeObserver();
 
     // DOM fallback (works even when Webpack modules can't be found)
     this.startDomFallback();
@@ -96,6 +100,284 @@ module.exports = class SevenTVEmoteSearch {
   log(...args) {
     // keep it simple; shows up in DevTools console
     console.log(`[${PLUGIN_NAME}]`, ...args);
+  }
+
+  injectStyles() {
+    const styleId = "seventv-emote-search-styles";
+    document.getElementById(styleId)?.remove();
+
+    const style = document.createElement("style");
+    style.id = styleId;
+    style.textContent = `
+      /* Theme tokens mirroring the native GIF picker (Discord's current
+         design tokens) with older token names as fallbacks for older builds. */
+      .seventv-popout {
+        --stv-bg: var(--background-surface-high, var(--background-floating, var(--background-primary, #2b2d31)));
+        --stv-surface: var(--background-surface-higher, var(--background-secondary, var(--background-primary, #232428)));
+        --stv-control: var(--input-background-default, var(--background-secondary, var(--background-tertiary, #1e1f22)));
+        --stv-control-hover: var(--control-secondary-background-hover, var(--interactive-background-hover, var(--background-modifier-hover, rgba(255, 255, 255, 0.08))));
+        --stv-control-active: var(--control-secondary-background-active, var(--interactive-background-active, var(--background-modifier-active, rgba(255, 255, 255, 0.16))));
+        --stv-border: var(--border-subtle, var(--background-modifier-accent, rgba(255, 255, 255, 0.08)));
+        --stv-border-strong: var(--border-normal, var(--background-modifier-accent, rgba(255, 255, 255, 0.16)));
+        --stv-text: var(--text-default, var(--text-normal, #dbdee1));
+        --stv-text-muted: var(--text-muted, #a0a3a8);
+        --stv-interactive: var(--interactive-text-default, var(--interactive-normal, #b5bac1));
+        --stv-interactive-hover: var(--interactive-text-hover, var(--interactive-hover, #dbdee1));
+        --stv-brand: var(--text-brand, var(--brand-500, #5865f2));
+        --stv-radius: var(--radius-lg, 16px);
+        --stv-radius-cell: var(--radius-sm, 8px);
+        --stv-radius-sm: var(--radius-xs, 4px);
+        --stv-scrollbar: var(--scrollbar-thin-thumb, rgba(255, 255, 255, 0.2));
+        --stv-scrollbar-track: var(--scrollbar-thin-track, transparent);
+        --stv-shadow-border: 0 0 0 1px var(--stv-border);
+        --stv-shadow: var(--shadow-high, var(--elevation-high, 0 8px 24px rgba(0, 0, 0, 0.24)));
+
+        position: fixed;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: 520px;
+        max-width: calc(100vw - 16px);
+        max-height: min(720px, 80vh);
+        overflow: hidden;
+        padding: 10px;
+        background: var(--stv-bg);
+        border-radius: var(--stv-radius);
+        box-shadow: var(--stv-shadow-border), var(--stv-shadow);
+        color: var(--stv-text);
+      }
+
+      .seventv-tabs {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 12px;
+        border-bottom: 1px solid var(--stv-border);
+      }
+
+      .seventv-tab {
+        margin-bottom: -1px;
+        padding: 8px 16px;
+        border: none;
+        border-bottom: 2px solid transparent;
+        border-radius: var(--stv-radius-sm) var(--stv-radius-sm) 0 0;
+        background: transparent;
+        color: var(--stv-interactive);
+        cursor: pointer;
+        font-weight: 600;
+        transition: color 0.15s, background-color 0.15s, border-color 0.15s;
+      }
+
+      .seventv-tab:hover {
+        background: var(--stv-control-hover);
+        color: var(--stv-interactive-hover);
+      }
+
+      .seventv-tab.seventv-tab-active {
+        border-bottom-color: var(--stv-brand);
+        color: var(--stv-text);
+      }
+
+      .seventv-input {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 8px;
+        border: 1px solid var(--input-border-default, var(--stv-border));
+        border-radius: var(--stv-radius-sm);
+        outline: none;
+        background: var(--stv-control);
+        color: var(--input-text-default, var(--stv-text));
+      }
+
+      .seventv-input::placeholder {
+        color: var(--input-placeholder-text-default, var(--stv-text-muted));
+      }
+
+      .seventv-input:focus {
+        border-color: var(--input-border-active, var(--stv-border-strong));
+      }
+
+      .seventv-status {
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--stv-text-muted);
+      }
+
+      .seventv-results {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 8px;
+        flex: 1 1 auto;
+        min-height: 0;
+        margin-top: 10px;
+        overflow-y: auto;
+        scrollbar-color: var(--stv-scrollbar) var(--stv-scrollbar-track);
+        scrollbar-width: thin;
+      }
+
+      .seventv-results::-webkit-scrollbar {
+        width: 8px;
+      }
+
+      .seventv-results::-webkit-scrollbar-thumb {
+        border-radius: 4px;
+        background: var(--stv-scrollbar);
+      }
+
+      .seventv-results::-webkit-scrollbar-track {
+        background: var(--stv-scrollbar-track);
+      }
+
+      .seventv-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: 10px;
+      }
+
+      .seventv-page-btn {
+        padding: 6px 10px;
+        border: 1px solid var(--stv-border);
+        border-radius: var(--stv-radius-sm);
+        background: var(--stv-control);
+        color: var(--stv-text);
+        cursor: pointer;
+        transition: background-color 0.15s, border-color 0.15s;
+      }
+
+      .seventv-page-btn:hover:not(:disabled) {
+        background: var(--stv-control-hover);
+      }
+
+      .seventv-page-btn:active:not(:disabled) {
+        background: var(--stv-control-active);
+      }
+
+      .seventv-page-btn:disabled {
+        cursor: not-allowed;
+        opacity: 0.5;
+      }
+
+      .seventv-page-label {
+        font-size: 12px;
+        color: var(--stv-text-muted);
+      }
+
+      .seventv-emote-cell {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        padding: 6px;
+        border: 1px solid var(--stv-border);
+        border-radius: var(--stv-radius-cell);
+        background: var(--stv-surface);
+        user-select: none;
+        transition: background-color 0.15s, border-color 0.15s;
+      }
+
+      .seventv-emote-cell[data-clickable="true"] {
+        cursor: pointer;
+      }
+
+      .seventv-emote-cell[data-clickable="true"]:hover {
+        border-color: var(--stv-border-strong);
+        background: var(--stv-control-hover);
+      }
+
+      .seventv-star {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border: none;
+        border-radius: var(--stv-radius-sm);
+        background: var(--background-scrim, rgba(0, 0, 0, 0.6));
+        color: var(--interactive-icon-default, #888);
+        cursor: pointer;
+        font-size: 14px;
+        line-height: 1;
+      }
+
+      .seventv-star:hover {
+        color: var(--interactive-icon-hover, var(--interactive-hover, #dbdee1));
+      }
+
+      .seventv-star.seventv-star-active {
+        color: var(--text-feedback-warning, var(--status-warning-text, #f0b232));
+      }
+
+      .seventv-emote-name {
+        max-width: 100%;
+        overflow: hidden;
+        color: var(--stv-text);
+        font-size: 11px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    `;
+
+    document.head.appendChild(style);
+    this._cleanup.push(() => style.remove());
+  }
+
+  getThemeInfo() {
+    const themeClassPattern = /^theme-(dark|light|darker|midnight|brand)$/;
+    const readClasses = (host) =>
+      Array.from(host?.classList ?? []).filter((c) =>
+        themeClassPattern.test(c),
+      );
+
+    // If the theme class is on <html> or <body>, the popout inherits the
+    // theme's variables naturally. Adding the class again would override any
+    // custom-theme values that are set higher in the cascade.
+    for (const host of [document.documentElement, document.body]) {
+      const classes = readClasses(host);
+      if (classes.length) return { classes, local: false };
+    }
+
+    // Older/alternate builds scope the theme class inside the app mount.
+    const mount = document.getElementById("app-mount");
+    const mountClasses = readClasses(mount);
+    if (mountClasses.length) return { classes: mountClasses, local: true };
+
+    const host = document.querySelector(
+      ".theme-dark, .theme-light, .theme-darker, .theme-midnight, .theme-brand",
+    );
+    return { classes: readClasses(host), local: true };
+  }
+
+  startThemeObserver() {
+    const sync = () => {
+      const pop = this._popoutEl;
+      if (!pop) return;
+
+      for (const c of Array.from(pop.classList)) {
+        if (c.startsWith("theme-")) pop.classList.remove(c);
+      }
+
+      const theme = this.getThemeInfo();
+      if (theme.local) {
+        for (const c of theme.classes) pop.classList.add(c);
+      }
+    };
+
+    const mo = new MutationObserver(sync);
+    const options = { attributes: true, attributeFilter: ["class"] };
+
+    mo.observe(document.documentElement, options);
+    mo.observe(document.body, options);
+
+    const mount = document.getElementById("app-mount");
+    if (mount) mo.observe(mount, options);
+
+    this._cleanup.push(() => mo.disconnect());
   }
 
   startDomFallback() {
@@ -279,118 +561,56 @@ module.exports = class SevenTVEmoteSearch {
 
     const pop = document.createElement("div");
     pop.className = "seventv-popout";
-    pop.style.position = "fixed";
-    pop.style.zIndex = "9999";
+    // Give theme tokens a local scope even on builds where the theme class
+    // lives on #app-mount instead of <body>. When the theme is already set on
+    // <html>/<body>, the popout inherits it and we deliberately add nothing.
+    const theme = this.getThemeInfo();
+    if (theme.local) {
+      for (const themeClass of theme.classes) pop.classList.add(themeClass);
+    }
 
-    // Make the popout large enough to avoid scrollbars for a page of results,
-    // while still staying within the viewport.
-    const maxHeightPx = Math.min(720, Math.floor(window.innerHeight * 0.8));
-    pop.style.width = "520px";
-    pop.style.maxHeight = `${maxHeightPx}px`;
-    pop.style.overflow = "hidden";
-    pop.style.background = "var(--background-floating, #18191c)";
-    pop.style.border =
-      "1px solid var(--background-modifier-accent, rgba(255,255,255,0.06))";
-    pop.style.borderRadius = "8px";
-    pop.style.boxShadow = "0 8px 24px rgba(0,0,0,0.35)";
-    pop.style.padding = "10px";
-
-    // Tabs container
     const tabsContainer = document.createElement("div");
-    tabsContainer.style.display = "flex";
-    tabsContainer.style.gap = "8px";
-    tabsContainer.style.marginBottom = "12px";
-    tabsContainer.style.borderBottom =
-      "1px solid var(--background-modifier-accent, rgba(255,255,255,0.06))";
+    tabsContainer.className = "seventv-tabs";
 
     const searchTab = document.createElement("button");
     searchTab.type = "button";
+    searchTab.className = "seventv-tab";
     searchTab.textContent = "Search";
-    searchTab.style.padding = "8px 16px";
-    searchTab.style.border = "none";
-    searchTab.style.background = "transparent";
-    searchTab.style.color = "var(--text-normal, #dbdee1)";
-    searchTab.style.cursor = "pointer";
-    searchTab.style.fontWeight = "600";
-    searchTab.style.borderBottom =
-      this._currentTab === "search"
-        ? "2px solid var(--brand-500, #5865f2)"
-        : "2px solid transparent";
 
     const favoritesTab = document.createElement("button");
     favoritesTab.type = "button";
+    favoritesTab.className = "seventv-tab";
     favoritesTab.textContent = `Favorites (${Object.keys(this._favorites).length})`;
-    favoritesTab.style.padding = "8px 16px";
-    favoritesTab.style.border = "none";
-    favoritesTab.style.background = "transparent";
-    favoritesTab.style.color = "var(--text-normal, #dbdee1)";
-    favoritesTab.style.cursor = "pointer";
-    favoritesTab.style.fontWeight = "600";
-    favoritesTab.style.borderBottom =
-      this._currentTab === "favorites"
-        ? "2px solid var(--brand-500, #5865f2)"
-        : "2px solid transparent";
 
     tabsContainer.appendChild(searchTab);
     tabsContainer.appendChild(favoritesTab);
 
     const input = document.createElement("input");
     input.type = "text";
+    input.className = "seventv-input";
     input.placeholder = "Search 7TV emotes";
-    input.style.width = "100%";
-    input.style.boxSizing = "border-box";
-    input.style.padding = "8px";
-    input.style.borderRadius = "6px";
-    input.style.border =
-      "1px solid var(--background-modifier-accent, rgba(255,255,255,0.06))";
-    input.style.background = "var(--background-secondary, #2b2d31)";
-    input.style.color = "var(--text-normal, #dbdee1)";
 
     const status = document.createElement("div");
-    status.style.marginTop = "8px";
-    status.style.fontSize = "12px";
-    status.style.color = "var(--text-muted, #a0a3a8)";
+    status.className = "seventv-status";
 
     const results = document.createElement("div");
-    results.style.marginTop = "10px";
-    results.style.display = "grid";
-    results.style.gridTemplateColumns = "repeat(5, 1fr)";
-    results.style.gap = "8px";
-    results.style.overflowY = "auto";
-    // Reserve space for title/input/status/footer + padding
-    results.style.maxHeight = `${Math.max(200, maxHeightPx - 170)}px`;
+    results.className = "seventv-results";
 
     const footer = document.createElement("div");
-    footer.style.marginTop = "10px";
-    footer.style.display = "flex";
-    footer.style.alignItems = "center";
-    footer.style.justifyContent = "space-between";
+    footer.className = "seventv-footer";
 
     const prevBtn = document.createElement("button");
     prevBtn.type = "button";
+    prevBtn.className = "seventv-page-btn";
     prevBtn.textContent = "Prev";
-    prevBtn.style.padding = "6px 10px";
-    prevBtn.style.borderRadius = "6px";
-    prevBtn.style.border =
-      "1px solid var(--background-modifier-accent, rgba(255,255,255,0.06))";
-    prevBtn.style.background = "var(--background-secondary, #2b2d31)";
-    prevBtn.style.color = "var(--text-normal, #dbdee1)";
-    prevBtn.style.cursor = "pointer";
 
     const pageLabel = document.createElement("div");
-    pageLabel.style.fontSize = "12px";
-    pageLabel.style.color = "var(--text-muted, #a0a3a8)";
+    pageLabel.className = "seventv-page-label";
 
     const nextBtn = document.createElement("button");
     nextBtn.type = "button";
+    nextBtn.className = "seventv-page-btn";
     nextBtn.textContent = "Next";
-    nextBtn.style.padding = "6px 10px";
-    nextBtn.style.borderRadius = "6px";
-    nextBtn.style.border =
-      "1px solid var(--background-modifier-accent, rgba(255,255,255,0.06))";
-    nextBtn.style.background = "var(--background-secondary, #2b2d31)";
-    nextBtn.style.color = "var(--text-normal, #dbdee1)";
-    nextBtn.style.cursor = "pointer";
 
     footer.appendChild(prevBtn);
     footer.appendChild(pageLabel);
@@ -404,6 +624,13 @@ module.exports = class SevenTVEmoteSearch {
 
     document.body.appendChild(pop);
     this._popoutEl = pop;
+    this._popoutUI = {
+      statusEl: status,
+      resultsEl: results,
+      pageLabelEl: pageLabel,
+      prevBtnEl: prevBtn,
+      nextBtnEl: nextBtn,
+    };
 
     // Keep the popout within the viewport as its content loads/resizes.
     // This fixes the "small at first, then clips under screen" issue.
@@ -419,14 +646,14 @@ module.exports = class SevenTVEmoteSearch {
 
     // Wire UI handlers
     const updateTabUI = () => {
-      searchTab.style.borderBottom =
-        this._currentTab === "search"
-          ? "2px solid var(--brand-500, #5865f2)"
-          : "2px solid transparent";
-      favoritesTab.style.borderBottom =
-        this._currentTab === "favorites"
-          ? "2px solid var(--brand-500, #5865f2)"
-          : "2px solid transparent";
+      searchTab.classList.toggle(
+        "seventv-tab-active",
+        this._currentTab === "search",
+      );
+      favoritesTab.classList.toggle(
+        "seventv-tab-active",
+        this._currentTab === "favorites",
+      );
       favoritesTab.textContent = `Favorites (${Object.keys(this._favorites).length})`;
 
       // Show/hide elements based on tab
@@ -640,16 +867,8 @@ module.exports = class SevenTVEmoteSearch {
 
     const disablePrev = this._searchState.loading || page <= 1;
     const disableNext = this._searchState.loading || page >= max;
-    if (prevBtnEl) {
-      prevBtnEl.disabled = disablePrev;
-      prevBtnEl.style.opacity = disablePrev ? "0.5" : "1";
-      prevBtnEl.style.cursor = disablePrev ? "not-allowed" : "pointer";
-    }
-    if (nextBtnEl) {
-      nextBtnEl.disabled = disableNext;
-      nextBtnEl.style.opacity = disableNext ? "0.5" : "1";
-      nextBtnEl.style.cursor = disableNext ? "not-allowed" : "pointer";
-    }
+    if (prevBtnEl) prevBtnEl.disabled = disablePrev;
+    if (nextBtnEl) nextBtnEl.disabled = disableNext;
 
     // Results grid
     resultsEl.innerHTML = "";
@@ -660,17 +879,7 @@ module.exports = class SevenTVEmoteSearch {
 
   renderEmoteCell(container, emote) {
     const cell = document.createElement("div");
-    cell.style.position = "relative";
-    cell.style.display = "flex";
-    cell.style.flexDirection = "column";
-    cell.style.alignItems = "center";
-    cell.style.gap = "6px";
-    cell.style.padding = "6px";
-    cell.style.borderRadius = "8px";
-    cell.style.background = "var(--background-secondary, #2b2d31)";
-    cell.style.border =
-      "1px solid var(--background-modifier-accent, rgba(255,255,255,0.06))";
-    cell.style.userSelect = "none";
+    cell.className = "seventv-emote-cell";
 
     const id = emote?.id;
 
@@ -678,52 +887,34 @@ module.exports = class SevenTVEmoteSearch {
     if (id) {
       const starBtn = document.createElement("button");
       starBtn.type = "button";
-      starBtn.textContent = this.isFavorite(id) ? "★" : "☆";
-      starBtn.style.position = "absolute";
-      starBtn.style.top = "4px";
-      starBtn.style.right = "4px";
-      starBtn.style.width = "20px";
-      starBtn.style.height = "20px";
-      starBtn.style.padding = "0";
-      starBtn.style.border = "none";
-      starBtn.style.background = "rgba(0, 0, 0, 0.6)";
-      starBtn.style.color = this.isFavorite(id) ? "#ffc83d" : "#888";
-      starBtn.style.borderRadius = "4px";
-      starBtn.style.cursor = "pointer";
-      starBtn.style.fontSize = "14px";
-      starBtn.style.lineHeight = "1";
-      starBtn.style.display = "flex";
-      starBtn.style.alignItems = "center";
-      starBtn.style.justifyContent = "center";
-      starBtn.title = this.isFavorite(id)
-        ? "Remove from favorites"
-        : "Add to favorites";
+      starBtn.className = "seventv-star";
+
+      const updateStar = () => {
+        const active = this.isFavorite(id);
+        starBtn.textContent = active ? "★" : "☆";
+        starBtn.classList.toggle("seventv-star-active", active);
+        starBtn.title = active ? "Remove from favorites" : "Add to favorites";
+      };
+
+      updateStar();
 
       starBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
         this.toggleFavorite(id, emote);
-        starBtn.textContent = this.isFavorite(id) ? "★" : "☆";
-        starBtn.style.color = this.isFavorite(id) ? "#ffc83d" : "#888";
-        starBtn.title = this.isFavorite(id)
-          ? "Remove from favorites"
-          : "Add to favorites";
+        updateStar();
 
-        // Update favorites tab count if the popout is open
-        const favTab = this._popoutEl?.querySelector("button:nth-child(2)");
-        if (favTab) {
-          favTab.textContent = `Favorites (${Object.keys(this._favorites).length})`;
+        // Keep the favorites tab count in sync while the popout is open.
+        const favoritesTab = this._popoutEl?.querySelector(
+          ".seventv-tab:nth-child(2)",
+        );
+        if (favoritesTab) {
+          favoritesTab.textContent = `Favorites (${Object.keys(this._favorites).length})`;
         }
 
-        // If we're on the favorites tab and unfavorited, refresh the display
+        // If we're on the favorites tab and unfavorited, refresh the display.
         if (this._currentTab === "favorites" && !this.isFavorite(id)) {
-          const ui = {
-            statusEl: this._popoutEl?.querySelector(
-              "div[style*='fontSize: 12px']",
-            ),
-            resultsEl: this._popoutEl?.querySelector("div[style*='grid']"),
-          };
-          this.renderFavorites(ui);
+          this.renderFavorites(this._popoutUI ?? {});
         }
       });
 
@@ -738,7 +929,7 @@ module.exports = class SevenTVEmoteSearch {
     img.src = id ? `https://cdn.7tv.app/emote/${id}/2x.webp` : "";
 
     if (id) {
-      cell.style.cursor = "pointer";
+      cell.dataset.clickable = "true";
       cell.title = "Click to attach emote";
       cell.addEventListener("click", async (e) => {
         // Don't trigger if clicking the star button
@@ -756,13 +947,8 @@ module.exports = class SevenTVEmoteSearch {
     }
 
     const name = document.createElement("div");
+    name.className = "seventv-emote-name";
     name.textContent = emote?.name ?? "";
-    name.style.fontSize = "11px";
-    name.style.maxWidth = "100%";
-    name.style.overflow = "hidden";
-    name.style.textOverflow = "ellipsis";
-    name.style.whiteSpace = "nowrap";
-    name.style.color = "var(--text-normal, #dbdee1)";
 
     cell.appendChild(img);
     cell.appendChild(name);
@@ -1263,6 +1449,7 @@ module.exports = class SevenTVEmoteSearch {
       this._popoutEl.remove();
       this._popoutEl = null;
     }
+    this._popoutUI = null;
     this._lastAnchor = null;
   }
 
