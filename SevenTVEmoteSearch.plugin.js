@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.1
+ * @version 0.9.2
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -334,7 +334,9 @@ module.exports = class SevenTVEmoteSearch {
         box-sizing: border-box;
         width: 520px;
         max-width: calc(100vw - 16px);
-        max-height: min(720px, 80vh);
+        /* Keep a stable size across tabs/empty states (matches native picker). */
+        height: min(560px, 72vh);
+        max-height: calc(100vh - 16px);
         overflow: hidden;
         padding: 10px;
         background: var(--stv-bg);
@@ -401,6 +403,8 @@ module.exports = class SevenTVEmoteSearch {
       .seventv-results {
         display: grid;
         grid-template-columns: repeat(5, 1fr);
+        grid-auto-rows: max-content;
+        align-content: start;
         gap: 8px;
         flex: 1 1 auto;
         min-height: 0;
@@ -408,6 +412,19 @@ module.exports = class SevenTVEmoteSearch {
         overflow-y: auto;
         scrollbar-color: var(--stv-scrollbar) var(--stv-scrollbar-track);
         scrollbar-width: thin;
+      }
+
+      .seventv-empty {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100%;
+        padding: 24px 12px;
+        box-sizing: border-box;
+        color: var(--stv-text-muted);
+        font-size: 14px;
+        text-align: center;
       }
 
       .seventv-results::-webkit-scrollbar {
@@ -1025,8 +1042,13 @@ module.exports = class SevenTVEmoteSearch {
     const favArray = Object.values(this._favorites);
 
     if (favArray.length === 0) {
-      statusEl.textContent = "No favorites yet";
+      statusEl.textContent = "Favorites";
       resultsEl.innerHTML = "";
+
+      const empty = document.createElement("div");
+      empty.className = "seventv-empty";
+      empty.textContent = "No favorites yet — star an emote in Search to save it here.";
+      resultsEl.appendChild(empty);
       return;
     }
 
