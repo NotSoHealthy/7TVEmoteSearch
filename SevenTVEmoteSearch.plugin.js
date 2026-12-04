@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.10
+ * @version 0.9.11
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + infinite scrolling.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -896,22 +896,36 @@ module.exports = class SevenTVEmoteSearch {
     input.className = "seventv-input";
     input.placeholder = "Search 7TV emotes";
 
-    const status = document.createElement("div");
-    status.className = "seventv-status";
+    const searchStatus = document.createElement("div");
+    searchStatus.className = "seventv-status";
 
-    const results = document.createElement("div");
-    results.className = "seventv-results";
+    const favoritesStatus = document.createElement("div");
+    favoritesStatus.className = "seventv-status";
+    favoritesStatus.style.display = "none";
+
+    const searchResults = document.createElement("div");
+    searchResults.className = "seventv-results";
+
+    // Each tab gets its own scroll container. Keeping both alive means switching
+    // tabs does not rebuild the list, so the scroll position is preserved.
+    const favoritesResults = document.createElement("div");
+    favoritesResults.className = "seventv-results";
+    favoritesResults.style.display = "none";
 
     pop.appendChild(tabsContainer);
     pop.appendChild(input);
-    pop.appendChild(status);
-    pop.appendChild(results);
+    pop.appendChild(searchStatus);
+    pop.appendChild(favoritesStatus);
+    pop.appendChild(searchResults);
+    pop.appendChild(favoritesResults);
 
     document.body.appendChild(pop);
     this._popoutEl = pop;
     this._popoutUI = {
-      statusEl: status,
-      resultsEl: results,
+      statusEl: searchStatus,
+      resultsEl: searchResults,
+      favoritesStatusEl: favoritesStatus,
+      favoritesEl: favoritesResults,
     };
 
     // Keep the popout within the viewport as its content loads/resizes.
@@ -942,7 +956,7 @@ module.exports = class SevenTVEmoteSearch {
       if (this._searchSentinel?.dataset.retry !== "true") return;
       this.loadMoreSearchResults(this._popoutUI ?? {});
     });
-    results.appendChild(this._searchSentinel);
+    searchResults.appendChild(this._searchSentinel);
 
     try {
       this._searchObserver = new IntersectionObserver(
@@ -952,7 +966,7 @@ module.exports = class SevenTVEmoteSearch {
           this.loadMoreSearchResults(this._popoutUI ?? {});
         },
         {
-          root: results,
+          root: searchResults,
           rootMargin: `0px 0px ${SEARCH_PREFETCH_DISTANCE}px 0px`,
           threshold: 0,
         },
@@ -974,14 +988,35 @@ module.exports = class SevenTVEmoteSearch {
       );
       favoritesTab.textContent = `Favorites (${Object.keys(this._favorites).length})`;
 
-      // Show/hide elements based on tab
       const isSearch = this._currentTab === "search";
       input.style.display = isSearch ? "block" : "none";
+      searchStatus.style.display = isSearch ? "" : "none";
+      favoritesStatus.style.display = isSearch ? "none" : "";
+      searchResults.style.display = isSearch ? "" : "none";
+      favoritesResults.style.display = isSearch ? "none" : "";
 
-      this.renderCurrentTab({
-        statusEl: status,
-        resultsEl: results,
-      });
+      if (isSearch) {
+        // Only fetch the first page once. Coming back from Favorites simply
+        // reveals the existing grid, preserving its scroll offset.
+        this.updateSearchStatus(searchStatus);
+        if (this._searchState.page === 0 && !this._searchState.loading) {
+          this.refreshSearchResults({
+            statusEl: searchStatus,
+            resultsEl: searchResults,
+          });
+        }
+      } else {
+        // Re-render favorites so star changes made in Search are reflected,
+        // but restore the tab's previous scroll offset afterwards.
+        const scrollTop = favoritesResults.scrollTop;
+        this.renderFavorites({
+          favoritesStatusEl: favoritesStatus,
+          favoritesEl: favoritesResults,
+        });
+        requestAnimationFrame(() => {
+          favoritesResults.scrollTop = scrollTop;
+        });
+      }
     };
 
     searchTab.addEventListener("click", () => {
@@ -1002,8 +1037,8 @@ module.exports = class SevenTVEmoteSearch {
       if (this._debounceTimer) clearTimeout(this._debounceTimer);
       this._debounceTimer = setTimeout(() => {
         this.refreshSearchResults({
-          statusEl: status,
-          resultsEl: results,
+          statusEl: searchStatus,
+          resultsEl: searchResults,
         });
       }, 250);
     };
@@ -1154,46 +1189,36 @@ module.exports = class SevenTVEmoteSearch {
     }
   }
 
-  renderCurrentTab(ui) {
-    if (this._currentTab === "search") {
-      this.refreshSearchResults(ui);
-    } else if (this._currentTab === "favorites") {
-      this.renderFavorites(ui);
-    }
-  }
-
   async renderFavorites(ui) {
-    const { statusEl, resultsEl } = ui;
-    if (!statusEl || !resultsEl) return;
+    const { favoritesStatusEl, favoritesEl } = ui;
+    if (!favoritesStatusEl || !favoritesEl) return;
 
     const favArray = Object.values(this._favorites);
 
     if (favArray.length === 0) {
-      statusEl.textContent = "Favorites";
-      resultsEl.innerHTML = "";
+      favoritesStatusEl.textContent = "Favorites";
+      favoritesEl.innerHTML = "";
 
       const empty = document.createElement("div");
       empty.className = "seventv-empty";
       empty.textContent = "No favorites yet — star an emote in Search to save it here.";
-      resultsEl.appendChild(empty);
+      favoritesEl.appendChild(empty);
       return;
     }
 
-    statusEl.textContent = `${favArray.length} favorite${favArray.length === 1 ? "" : "s"}`;
+    favoritesStatusEl.textContent = `${favArray.length} favorite${favArray.length === 1 ? "" : "s"}`;
 
     // Render favorites grid
-    resultsEl.innerHTML = "";
+    favoritesEl.innerHTML = "";
     for (const emoteData of favArray) {
-      this.renderEmoteCell(resultsEl, emoteData);
+      this.renderEmoteCell(favoritesEl, emoteData);
     }
   }
 
-  renderSearchUI(ui, { append = false } = {}) {
-    const { statusEl, resultsEl } = ui;
-    if (!statusEl || !resultsEl) return;
+  updateSearchStatus(statusEl) {
+    if (!statusEl) return;
     const state = this._searchState;
 
-    // Status line
     if (state.loading) {
       statusEl.textContent = "Loading…";
     } else if (state.error) {
@@ -1203,6 +1228,14 @@ module.exports = class SevenTVEmoteSearch {
       const labelQ = q.length ? `“${q}”` : "(all)";
       statusEl.textContent = `${state.count} result${state.count === 1 ? "" : "s"} for ${labelQ}`;
     }
+  }
+
+  renderSearchUI(ui, { append = false } = {}) {
+    const { statusEl, resultsEl } = ui;
+    if (!statusEl || !resultsEl) return;
+    const state = this._searchState;
+
+    this.updateSearchStatus(statusEl);
 
     // Results grid. On a fresh search the grid is cleared; on "load more" only
     // the newly appended items are rendered, so existing images never reload.
@@ -1289,9 +1322,17 @@ module.exports = class SevenTVEmoteSearch {
           favoritesTab.textContent = `Favorites (${Object.keys(this._favorites).length})`;
         }
 
-        // If we're on the favorites tab and unfavorited, refresh the display.
+        // If we're on the favorites tab and unfavorited, refresh the display
+        // while keeping the user's scroll position.
         if (this._currentTab === "favorites" && !this.isFavorite(id)) {
+          const favoritesEl = this._popoutUI?.favoritesEl;
+          const scrollTop = favoritesEl?.scrollTop ?? 0;
           this.renderFavorites(this._popoutUI ?? {});
+          if (favoritesEl) {
+            requestAnimationFrame(() => {
+              favoritesEl.scrollTop = scrollTop;
+            });
+          }
         }
       });
 
@@ -1979,8 +2020,8 @@ module.exports = class SevenTVEmoteSearch {
 
   updateGridLayout(popWidth) {
     const pop = this._popoutEl;
-    const results = pop?.querySelector(".seventv-results");
-    if (!results) return;
+    const grids = pop?.querySelectorAll(".seventv-results");
+    if (!grids?.length) return;
 
     // 20px horizontal padding + ~8px scrollbar, matching the native picker's
     // "desired item width / max columns" approach to responsive grids.
@@ -1992,7 +2033,9 @@ module.exports = class SevenTVEmoteSearch {
         Math.floor(available / GRID_DESIRED_ITEM_WIDTH) || 1,
       ),
     );
-    results.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+    for (const grid of grids) {
+      grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+    }
   }
 
   // Find the message composer box that Discord itself anchors the native
