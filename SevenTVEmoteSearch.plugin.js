@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.4
+ * @version 0.9.5
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -21,10 +21,11 @@ const GRID_MAX_COLUMNS = 10;
 // in its official addon store; it ignores `@updateUrl`. So the plugin checks
 // its own update URL and offers to install new versions itself.
 //
-// raw.githubusercontent.com is served through a CDN that can keep returning an
-// old file for a long time after a push, so it is only the last resort here.
-// The GitHub API endpoint is fresh within a minute and jsDelivr purges branch
-// caches on push, which makes them much more reliable for update checks.
+// Every mirror can lag behind `main` at different times: raw.githubusercontent.com
+// caches aggressively, the GitHub contents API can serve a stale blob for a
+// while after a push, and jsDelivr sometimes keeps an old branch build. So all
+// sources are queried and the copy reporting the highest version wins instead
+// of trusting whichever mirror happens to answer first.
 const PLUGIN_UPDATE_SOURCES = [
   {
     url: "https://api.github.com/repos/NotSoHealthy/7TVEmoteSearch/contents/SevenTVEmoteSearch.plugin.js?ref=main",
@@ -189,24 +190,34 @@ module.exports = class SevenTVEmoteSearch {
   }
 
   async fetchUpdateSource() {
+    const candidates = [];
     let lastError = null;
 
-    for (const source of PLUGIN_UPDATE_SOURCES) {
-      try {
-        const res = await fetch(source.url, {
-          cache: "no-store",
-          headers: source.headers,
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const text = await res.text();
-        if (this.parseVersionFromSource(text)) return text;
-        throw new Error("Response did not contain a version");
-      } catch (e) {
-        lastError = e;
-      }
+    await Promise.all(
+      PLUGIN_UPDATE_SOURCES.map(async (source) => {
+        try {
+          const res = await fetch(source.url, {
+            cache: "no-store",
+            headers: source.headers,
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const text = await res.text();
+          const version = this.parseVersionFromSource(text);
+          if (!version) throw new Error("Response did not contain a version");
+          candidates.push({ text, version });
+        } catch (e) {
+          lastError = e;
+        }
+      }),
+    );
+
+    if (!candidates.length) {
+      throw lastError ?? new Error("No update sources available");
     }
 
-    throw lastError ?? new Error("No update sources available");
+    // Use the newest copy; mirrors can each lag behind the latest push.
+    candidates.sort((a, b) => this.compareVersions(b.version, a.version));
+    return candidates[0].text;
   }
 
   async checkForUpdates() {
