@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.0
+ * @version 0.9.1
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -15,8 +15,25 @@ const FAVORITES_STORAGE_KEY = "seventv_favorites";
 // BetterDiscord's built-in addon updater only checks plugins that are listed
 // in its official addon store; it ignores `@updateUrl`. So the plugin checks
 // its own update URL and offers to install new versions itself.
-const PLUGIN_UPDATE_URL =
-  "https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js";
+//
+// raw.githubusercontent.com is served through a CDN that can keep returning an
+// old file for a long time after a push, so it is only the last resort here.
+// The GitHub API endpoint is fresh within a minute and jsDelivr purges branch
+// caches on push, which makes them much more reliable for update checks.
+const PLUGIN_UPDATE_SOURCES = [
+  {
+    url: "https://api.github.com/repos/NotSoHealthy/7TVEmoteSearch/contents/SevenTVEmoteSearch.plugin.js?ref=main",
+    headers: { Accept: "application/vnd.github.raw" },
+  },
+  {
+    url: "https://cdn.jsdelivr.net/gh/NotSoHealthy/7TVEmoteSearch@main/SevenTVEmoteSearch.plugin.js",
+    headers: {},
+  },
+  {
+    url: "https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js",
+    headers: {},
+  },
+];
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const UPDATE_INITIAL_DELAY_MS = 3000;
 
@@ -167,11 +184,24 @@ module.exports = class SevenTVEmoteSearch {
   }
 
   async fetchUpdateSource() {
-    const res = await fetch(`${PLUGIN_UPDATE_URL}?t=${Date.now()}`, {
-      cache: "no-store",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.text();
+    let lastError = null;
+
+    for (const source of PLUGIN_UPDATE_SOURCES) {
+      try {
+        const res = await fetch(source.url, {
+          cache: "no-store",
+          headers: source.headers,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        if (this.parseVersionFromSource(text)) return text;
+        throw new Error("Response did not contain a version");
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    throw lastError ?? new Error("No update sources available");
   }
 
   async checkForUpdates() {
