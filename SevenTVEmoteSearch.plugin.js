@@ -1,15 +1,20 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.8
- * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
+ * @version 0.9.9
+ * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + infinite scrolling.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
  */
 
 const PLUGIN_NAME = "7TV Emote Search";
 const SEVENTV_GQL_ENDPOINT = "https://7tv.io/v3/gql";
-const DEFAULT_PAGE_SIZE = 30;
+// 7TV caps a single response at 100 items; use the max so fewer requests are
+// needed while scrolling.
+const DEFAULT_PAGE_SIZE = 100;
+// Start fetching the next page this many pixels before the user reaches the
+// bottom, so a page is normally ready before it is needed.
+const SEARCH_PREFETCH_DISTANCE = 800;
 const FAVORITES_STORAGE_KEY = "seventv_favorites";
 const POPOUT_WIDTH_STORAGE_KEY = "seventv_popout_width";
 const POPOUT_MIN_WIDTH = 498; // native expression picker minimum
@@ -64,14 +69,19 @@ module.exports = class SevenTVEmoteSearch {
 
     this._searchState = {
       query: "",
-      page: 1,
+      page: 0,
       limit: DEFAULT_PAGE_SIZE,
       count: 0,
       maxPage: 1,
       items: [],
       loading: false,
+      loadingMore: false,
       error: null,
+      loadMoreError: null,
     };
+    this._renderedCount = 0;
+    this._searchObserver = null;
+    this._searchSentinel = null;
 
     this._currentTab = "search"; // "search" or "favorites"
     this._favorites = this.loadFavorites();
@@ -500,39 +510,24 @@ module.exports = class SevenTVEmoteSearch {
         background: var(--stv-scrollbar-track);
       }
 
-      .seventv-footer {
+      .seventv-load-more {
+        grid-column: 1 / -1;
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        margin-top: 10px;
-      }
-
-      .seventv-page-btn {
-        padding: 6px 10px;
-        border: 1px solid var(--stv-border);
-        border-radius: var(--stv-radius-sm);
-        background: var(--stv-control);
-        color: var(--stv-text);
-        cursor: pointer;
-        transition: background-color 0.15s, border-color 0.15s;
-      }
-
-      .seventv-page-btn:hover:not(:disabled) {
-        background: var(--stv-control-hover);
-      }
-
-      .seventv-page-btn:active:not(:disabled) {
-        background: var(--stv-control-active);
-      }
-
-      .seventv-page-btn:disabled {
-        cursor: not-allowed;
-        opacity: 0.5;
-      }
-
-      .seventv-page-label {
-        font-size: 12px;
+        justify-content: center;
+        min-height: 24px;
         color: var(--stv-text-muted);
+        font-size: 12px;
+        text-align: center;
+      }
+
+      .seventv-load-more[data-retry="true"] {
+        cursor: pointer;
+        color: var(--stv-brand);
+      }
+
+      .seventv-load-more[data-retry="true"]:hover {
+        text-decoration: underline;
       }
 
       .seventv-emote-cell {
@@ -896,40 +891,16 @@ module.exports = class SevenTVEmoteSearch {
     const results = document.createElement("div");
     results.className = "seventv-results";
 
-    const footer = document.createElement("div");
-    footer.className = "seventv-footer";
-
-    const prevBtn = document.createElement("button");
-    prevBtn.type = "button";
-    prevBtn.className = "seventv-page-btn";
-    prevBtn.textContent = "Prev";
-
-    const pageLabel = document.createElement("div");
-    pageLabel.className = "seventv-page-label";
-
-    const nextBtn = document.createElement("button");
-    nextBtn.type = "button";
-    nextBtn.className = "seventv-page-btn";
-    nextBtn.textContent = "Next";
-
-    footer.appendChild(prevBtn);
-    footer.appendChild(pageLabel);
-    footer.appendChild(nextBtn);
-
     pop.appendChild(tabsContainer);
     pop.appendChild(input);
     pop.appendChild(status);
     pop.appendChild(results);
-    pop.appendChild(footer);
 
     document.body.appendChild(pop);
     this._popoutEl = pop;
     this._popoutUI = {
       statusEl: status,
       resultsEl: results,
-      pageLabelEl: pageLabel,
-      prevBtnEl: prevBtn,
-      nextBtnEl: nextBtn,
     };
 
     // Keep the popout within the viewport as its content loads/resizes.
@@ -950,6 +921,36 @@ module.exports = class SevenTVEmoteSearch {
     };
     window.addEventListener("resize", this._popoutWindowResizeHandler);
 
+    // Infinite scroll: a sentinel at the end of the grid loads the next page
+    // before it becomes visible. This is the conventional replacement for the
+    // old Prev/Next pager and keeps a buffer of off-screen emotes ready.
+    this._searchSentinel = document.createElement("div");
+    this._searchSentinel.className = "seventv-load-more";
+    this._searchSentinel.setAttribute("aria-live", "polite");
+    this._searchSentinel.addEventListener("click", () => {
+      if (this._searchSentinel?.dataset.retry !== "true") return;
+      this.loadMoreSearchResults(this._popoutUI ?? {});
+    });
+    results.appendChild(this._searchSentinel);
+
+    try {
+      this._searchObserver = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          if (this._currentTab !== "search" || !this._popoutEl) return;
+          this.loadMoreSearchResults(this._popoutUI ?? {});
+        },
+        {
+          root: results,
+          rootMargin: `0px 0px ${SEARCH_PREFETCH_DISTANCE}px 0px`,
+          threshold: 0,
+        },
+      );
+      this._searchObserver.observe(this._searchSentinel);
+    } catch {
+      this._searchObserver = null;
+    }
+
     // Wire UI handlers
     const updateTabUI = () => {
       searchTab.classList.toggle(
@@ -965,14 +966,10 @@ module.exports = class SevenTVEmoteSearch {
       // Show/hide elements based on tab
       const isSearch = this._currentTab === "search";
       input.style.display = isSearch ? "block" : "none";
-      footer.style.display = isSearch ? "flex" : "none";
 
       this.renderCurrentTab({
         statusEl: status,
         resultsEl: results,
-        pageLabelEl: pageLabel,
-        prevBtnEl: prevBtn,
-        nextBtnEl: nextBtn,
       });
     };
 
@@ -988,7 +985,6 @@ module.exports = class SevenTVEmoteSearch {
 
     const setQuery = (q) => {
       this._searchState.query = q;
-      this._searchState.page = 1;
     };
 
     const debouncedSearch = () => {
@@ -997,9 +993,6 @@ module.exports = class SevenTVEmoteSearch {
         this.refreshSearchResults({
           statusEl: status,
           resultsEl: results,
-          pageLabelEl: pageLabel,
-          prevBtnEl: prevBtn,
-          nextBtnEl: nextBtn,
         });
       }, 250);
     };
@@ -1008,32 +1001,6 @@ module.exports = class SevenTVEmoteSearch {
     input.addEventListener("input", () => {
       setQuery(input.value);
       debouncedSearch();
-    });
-
-    prevBtn.addEventListener("click", () => {
-      if (this._searchState.loading) return;
-      if (this._searchState.page <= 1) return;
-      this._searchState.page -= 1;
-      this.refreshSearchResults({
-        statusEl: status,
-        resultsEl: results,
-        pageLabelEl: pageLabel,
-        prevBtnEl: prevBtn,
-        nextBtnEl: nextBtn,
-      });
-    });
-
-    nextBtn.addEventListener("click", () => {
-      if (this._searchState.loading) return;
-      if (this._searchState.page >= (this._searchState.maxPage || 1)) return;
-      this._searchState.page += 1;
-      this.refreshSearchResults({
-        statusEl: status,
-        resultsEl: results,
-        pageLabelEl: pageLabel,
-        prevBtnEl: prevBtn,
-        nextBtnEl: nextBtn,
-      });
     });
 
     // Initial load
@@ -1071,53 +1038,108 @@ module.exports = class SevenTVEmoteSearch {
   }
 
   async refreshSearchResults(ui) {
-    const { statusEl, resultsEl, pageLabelEl, prevBtnEl, nextBtnEl } = ui;
+    const { statusEl, resultsEl } = ui;
+    const state = this._searchState;
     const seq = ++this._requestSeq;
 
-    this._searchState.loading = true;
-    this._searchState.error = null;
-    this.renderSearchUI({
-      statusEl,
-      resultsEl,
-      pageLabelEl,
-      prevBtnEl,
-      nextBtnEl,
-    });
+    // A fresh search replaces the accumulated results and cancels any in-flight
+    // "load more" request via the request sequence check below.
+    state.loading = true;
+    state.loadingMore = false;
+    state.error = null;
+    state.loadMoreError = null;
+    state.page = 0;
+    state.count = 0;
+    state.maxPage = 1;
+    state.items = [];
+    this._renderedCount = 0;
+    this.renderSearchUI({ statusEl, resultsEl });
 
     try {
       const data = await this.querySevenTvEmotes({
-        query: this._searchState.query ?? "",
-        page: this._searchState.page,
-        limit: this._searchState.limit,
+        query: state.query ?? "",
+        page: 1,
+        limit: state.limit,
       });
 
       // Ignore stale responses
       if (seq !== this._requestSeq) return;
 
-      this._searchState.count = data.count ?? 0;
-      this._searchState.maxPage = data.max_page ?? 1;
-      this._searchState.items = Array.isArray(data.items) ? data.items : [];
-      this._searchState.loading = false;
-      this._searchState.error = null;
-      this.renderSearchUI({
-        statusEl,
-        resultsEl,
-        pageLabelEl,
-        prevBtnEl,
-        nextBtnEl,
-      });
+      state.page = 1;
+      state.count = data?.count ?? 0;
+      state.maxPage = data?.max_page ?? 1;
+      state.items = Array.isArray(data?.items) ? data.items : [];
+      state.loading = false;
+      state.error = null;
+      this.renderSearchUI({ statusEl, resultsEl });
     } catch (e) {
       if (seq !== this._requestSeq) return;
-      this._searchState.loading = false;
-      this._searchState.items = [];
-      this._searchState.error = e?.message || "Failed to fetch";
-      this.renderSearchUI({
-        statusEl,
-        resultsEl,
-        pageLabelEl,
-        prevBtnEl,
-        nextBtnEl,
+      state.loading = false;
+      state.items = [];
+      state.error = e?.message || "Failed to fetch";
+      this.renderSearchUI({ statusEl, resultsEl });
+    }
+  }
+
+  async loadMoreSearchResults(ui) {
+    const { statusEl, resultsEl } = ui;
+    const state = this._searchState;
+
+    if (this._currentTab !== "search") return;
+    if (state.loading || state.loadingMore) return;
+    if (!state.items.length) return;
+    if (state.page >= (state.maxPage || 1)) return;
+
+    // Keep using the sequence of the current search; if the query changes while
+    // this request is in flight, the response is discarded.
+    const seq = this._requestSeq;
+    const nextPage = state.page + 1;
+
+    state.loadingMore = true;
+    state.loadMoreError = null;
+    this.renderSearchUI({ statusEl, resultsEl }, { append: true });
+
+    try {
+      const data = await this.querySevenTvEmotes({
+        query: state.query ?? "",
+        page: nextPage,
+        limit: state.limit,
       });
+
+      if (seq !== this._requestSeq) return;
+
+      state.page = nextPage;
+      state.count = data?.count ?? state.count;
+      state.maxPage = data?.max_page ?? state.maxPage;
+
+      // Defensive de-duplication: 7TV's popularity ordering can shift between
+      // page requests if emotes are added/removed while scrolling.
+      const seen = new Set(
+        state.items.map((item) => item?.id).filter(Boolean),
+      );
+      const beforeCount = state.items.length;
+      const newItems = Array.isArray(data?.items) ? data.items : [];
+      for (const item of newItems) {
+        if (item?.id) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+        }
+        state.items.push(item);
+      }
+
+      // If a page comes back empty (or entirely duplicates) there is nothing
+      // more to append, so stop rather than re-triggering the sentinel.
+      if (!newItems.length || state.items.length === beforeCount) {
+        state.maxPage = state.page;
+      }
+
+      state.loadingMore = false;
+      this.renderSearchUI({ statusEl, resultsEl }, { append: true });
+    } catch (e) {
+      if (seq !== this._requestSeq) return;
+      state.loadingMore = false;
+      state.loadMoreError = e?.message || "Failed to fetch";
+      this.renderSearchUI({ statusEl, resultsEl }, { append: true });
     }
   }
 
@@ -1155,36 +1177,69 @@ module.exports = class SevenTVEmoteSearch {
     }
   }
 
-  renderSearchUI(ui) {
-    const { statusEl, resultsEl, pageLabelEl, prevBtnEl, nextBtnEl } = ui;
+  renderSearchUI(ui, { append = false } = {}) {
+    const { statusEl, resultsEl } = ui;
     if (!statusEl || !resultsEl) return;
+    const state = this._searchState;
 
     // Status line
-    if (this._searchState.loading) {
+    if (state.loading) {
       statusEl.textContent = "Loading…";
-    } else if (this._searchState.error) {
-      statusEl.textContent = `Error: ${this._searchState.error}`;
+    } else if (state.error) {
+      statusEl.textContent = `Error: ${state.error}`;
     } else {
-      const q = (this._searchState.query || "").trim();
+      const q = (state.query || "").trim();
       const labelQ = q.length ? `“${q}”` : "(all)";
-      statusEl.textContent = `${this._searchState.count} results for ${labelQ}`;
+      statusEl.textContent = `${state.count} result${state.count === 1 ? "" : "s"} for ${labelQ}`;
     }
 
-    // Page + buttons
-    const max = Math.max(1, this._searchState.maxPage || 1);
-    const page = Math.min(Math.max(1, this._searchState.page || 1), max);
-    this._searchState.page = page;
-    if (pageLabelEl) pageLabelEl.textContent = `Page ${page} / ${max}`;
+    // Results grid. On a fresh search the grid is cleared; on "load more" only
+    // the newly appended items are rendered, so existing images never reload.
+    if (!append) {
+      resultsEl.innerHTML = "";
+      this._renderedCount = 0;
+    }
 
-    const disablePrev = this._searchState.loading || page <= 1;
-    const disableNext = this._searchState.loading || page >= max;
-    if (prevBtnEl) prevBtnEl.disabled = disablePrev;
-    if (nextBtnEl) nextBtnEl.disabled = disableNext;
+    for (let i = this._renderedCount; i < state.items.length; i++) {
+      this.renderEmoteCell(resultsEl, state.items[i]);
+    }
+    this._renderedCount = state.items.length;
 
-    // Results grid
-    resultsEl.innerHTML = "";
-    for (const emote of this._searchState.items) {
-      this.renderEmoteCell(resultsEl, emote);
+    if (
+      !state.loading &&
+      !state.error &&
+      state.items.length === 0
+    ) {
+      const empty = document.createElement("div");
+      empty.className = "seventv-empty";
+      empty.textContent = "No emotes found.";
+      resultsEl.appendChild(empty);
+    }
+
+    // Keep the infinite-scroll sentinel as the last grid item.
+    if (this._searchSentinel) {
+      resultsEl.appendChild(this._searchSentinel);
+      this.updateSearchSentinel();
+    }
+  }
+
+  updateSearchSentinel() {
+    const sentinel = this._searchSentinel;
+    if (!sentinel) return;
+    const state = this._searchState;
+    const hasMore = state.page > 0 && state.page < (state.maxPage || 1);
+
+    if (state.loadingMore) {
+      sentinel.textContent = "Loading more…";
+      sentinel.dataset.retry = "";
+    } else if (state.loadMoreError) {
+      sentinel.textContent = "Couldn't load more. Click to retry.";
+      sentinel.dataset.retry = "true";
+    } else {
+      // No text at rest; the element only exists as a scroll trigger.
+      sentinel.textContent = "";
+      sentinel.dataset.retry = "";
+      sentinel.dataset.more = hasMore ? "true" : "";
     }
   }
 
@@ -1766,6 +1821,14 @@ module.exports = class SevenTVEmoteSearch {
       window.removeEventListener("resize", this._popoutWindowResizeHandler);
       this._popoutWindowResizeHandler = null;
     }
+
+    try {
+      this._searchObserver?.disconnect();
+    } catch {
+      // ignore
+    }
+    this._searchObserver = null;
+    this._searchSentinel = null;
 
     if (this._popoutEl) {
       // Remember the width even if the pointerup that ended the drag was lost.
