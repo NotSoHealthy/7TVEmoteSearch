@@ -1,8 +1,10 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.7.0
+ * @version 0.7.1
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
+ * @source https://github.com/NotSoHealthy/7TVEmoteSearch
+ * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
  */
 
 const PLUGIN_NAME = "7TV Emote Search";
