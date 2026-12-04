@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.6
+ * @version 0.9.7
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -838,20 +838,24 @@ module.exports = class SevenTVEmoteSearch {
     }
 
     // Native picker width is remembered between opens; mirror that behavior.
+    let savedWidth = NaN;
     try {
-      const savedWidth = Number.parseInt(
+      savedWidth = Number.parseInt(
         localStorage.getItem(POPOUT_WIDTH_STORAGE_KEY),
         10,
       );
-      if (Number.isFinite(savedWidth)) {
-        const clamped = Math.min(
-          Math.max(savedWidth, POPOUT_MIN_WIDTH),
-          window.innerWidth - 16,
-        );
-        pop.style.width = `${clamped}px`;
-      }
     } catch {
       // ignore
+    }
+    // Fall back to the in-memory width (e.g. if storage is unavailable).
+    if (!Number.isFinite(savedWidth)) savedWidth = this._popoutWidth;
+
+    if (Number.isFinite(savedWidth)) {
+      const clamped = Math.min(
+        Math.max(savedWidth, POPOUT_MIN_WIDTH),
+        window.innerWidth - 16,
+      );
+      pop.style.width = `${clamped}px`;
     }
 
     const resizeHandle = document.createElement("div");
@@ -1739,6 +1743,13 @@ module.exports = class SevenTVEmoteSearch {
   }
 
   closePopout() {
+    // End an in-flight resize first so listeners/cursor don't leak.
+    try {
+      this._stopPopoutResize?.();
+    } catch {
+      // ignore
+    }
+
     try {
       if (this._popoutResizeObserver) {
         this._popoutResizeObserver.disconnect();
@@ -1754,11 +1765,30 @@ module.exports = class SevenTVEmoteSearch {
     }
 
     if (this._popoutEl) {
+      // Remember the width even if the pointerup that ended the drag was lost.
+      this.savePopoutWidth();
       this._popoutEl.remove();
       this._popoutEl = null;
     }
     this._popoutUI = null;
     this._lastAnchor = null;
+  }
+
+  savePopoutWidth() {
+    const pop = this._popoutEl;
+    if (!pop) return;
+
+    try {
+      const width = Math.round(
+        pop.getBoundingClientRect().width || pop.offsetWidth || 0,
+      );
+      if (width > 0) {
+        this._popoutWidth = width;
+        localStorage.setItem(POPOUT_WIDTH_STORAGE_KEY, String(width));
+      }
+    } catch {
+      // ignore
+    }
   }
 
   startPopoutResize(e) {
@@ -1768,11 +1798,29 @@ module.exports = class SevenTVEmoteSearch {
     e.preventDefault();
     e.stopPropagation();
 
+    // Capture the pointer so the drag keeps working and `pointerup` is still
+    // delivered if the cursor leaves the window.
+    const handle = e.currentTarget;
+    try {
+      handle?.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+
     const startX = e.clientX;
     const startWidth = pop.getBoundingClientRect().width;
     const maxWidth = Math.max(POPOUT_MIN_WIDTH, window.innerWidth - 16);
     const previousCursor = document.body.style.cursor;
     const previousUserSelect = document.body.style.userSelect;
+    let saveTimer = null;
+
+    const scheduleSave = () => {
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        this.savePopoutWidth();
+      }, 200);
+    };
 
     const onMove = (event) => {
       // Handle lives on the left edge; dragging left widens the popout.
@@ -1782,28 +1830,33 @@ module.exports = class SevenTVEmoteSearch {
       );
       pop.style.width = `${next}px`;
       this.positionPopout();
+      scheduleSave();
     };
 
-    const onUp = () => {
+    const finish = () => {
       document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      document.removeEventListener("pointercancel", onUp);
+      document.removeEventListener("pointerup", finish);
+      document.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", finish);
+
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+
       document.body.style.cursor = previousCursor;
       document.body.style.userSelect = previousUserSelect;
-
-      try {
-        const width = Math.round(pop.getBoundingClientRect().width);
-        localStorage.setItem(POPOUT_WIDTH_STORAGE_KEY, String(width));
-      } catch {
-        // ignore
-      }
+      this._stopPopoutResize = null;
+      this.savePopoutWidth();
     };
 
+    this._stopPopoutResize = finish;
     document.body.style.cursor = "ew-resize";
     document.body.style.userSelect = "none";
     document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-    document.addEventListener("pointercancel", onUp);
+    document.addEventListener("pointerup", finish);
+    document.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", finish);
   }
 
   updateGridLayout(popWidth) {
