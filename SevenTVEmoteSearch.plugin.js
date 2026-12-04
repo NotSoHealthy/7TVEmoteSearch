@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.5
+ * @version 0.9.6
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -937,6 +937,12 @@ module.exports = class SevenTVEmoteSearch {
       // ignore
     }
 
+    // Keep the composer-relative placement correct when the window resizes.
+    this._popoutWindowResizeHandler = () => {
+      requestAnimationFrame(() => this.positionPopout());
+    };
+    window.addEventListener("resize", this._popoutWindowResizeHandler);
+
     // Wire UI handlers
     const updateTabUI = () => {
       searchTab.classList.toggle(
@@ -1742,6 +1748,11 @@ module.exports = class SevenTVEmoteSearch {
       // ignore
     }
 
+    if (this._popoutWindowResizeHandler) {
+      window.removeEventListener("resize", this._popoutWindowResizeHandler);
+      this._popoutWindowResizeHandler = null;
+    }
+
     if (this._popoutEl) {
       this._popoutEl.remove();
       this._popoutEl = null;
@@ -1813,23 +1824,56 @@ module.exports = class SevenTVEmoteSearch {
     results.style.gridTemplateColumns = `repeat(${columns}, 1fr)`;
   }
 
+  // Find the message composer box that Discord itself anchors the native
+  // expression picker to. The popout is appended to <body>, so this walks up
+  // from the 7TV button until it reaches the first ancestor that also contains
+  // the message editor (the rounded input box), not the whole channel.
+  findComposerRect(anchorEl) {
+    try {
+      const editorSelector =
+        '[role="textbox"], [data-slate-editor="true"], [contenteditable="true"]';
+      let node = anchorEl?.parentElement;
+      let wrapperRect = null;
+
+      while (node && node !== document.body) {
+        const rect = node.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          node.querySelector?.(editorSelector)
+        ) {
+          // The composer is short; a taller ancestor is a channel wrapper.
+          if (rect.height <= 400) return rect;
+          wrapperRect ??= rect;
+        }
+        node = node.parentElement;
+      }
+
+      return wrapperRect;
+    } catch {
+      return null;
+    }
+  }
+
   positionPopout() {
     const pop = this._popoutEl;
     const anchorEl = this._lastAnchor;
     if (!pop || !anchorEl) return;
 
-    const r = anchorEl.getBoundingClientRect();
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const composerRect = this.findComposerRect(anchorEl);
     const margin = 8;
-    const topGap = 16;
+    const topMargin = 16;
 
-    // Mirror the native expression picker: default 600px tall, but never more
-    // than the space above the composer (leaving an 8px gap to the button and
-    // 16px from the top of the window).
-    const availableHeight = Math.max(0, r.top - margin - topGap);
-    const targetHeight = Math.max(
-      160,
-      Math.min(POPOUT_MAX_HEIGHT, availableHeight),
-    );
+    // Mirror the native expression picker exactly: it targets the message
+    // composer with position "top", align "right", and 8px spacing. So the
+    // right edge is flush with the composer's right edge, the bottom edge sits
+    // 8px above the composer, and the height is clamped to the space above it.
+    const rightEdge = composerRect?.right ?? anchorRect.right;
+    const composerTop = composerRect?.top ?? anchorRect.top;
+
+    const availableHeight = Math.max(0, composerTop - margin - topMargin);
+    const targetHeight = Math.min(POPOUT_MAX_HEIGHT, availableHeight);
     pop.style.height = `${targetHeight}px`;
 
     // Measure current size (after content/images load)
@@ -1839,12 +1883,11 @@ module.exports = class SevenTVEmoteSearch {
 
     this.updateGridLayout(popW);
 
-    // Bottom edge sits just above the button (8px gap), like the native picker.
-    let top = r.top - margin - popH;
-    let left = r.right - popW;
+    let top = composerTop - margin - popH;
+    let left = rightEdge - popW;
 
-    // If there isn't enough space above, place it below the anchor instead.
-    if (top < margin) top = r.bottom + margin;
+    // If there isn't enough space above, place it below the composer instead.
+    if (top < topMargin) top = (composerRect?.bottom ?? anchorRect.bottom) + margin;
 
     // Clamp to viewport
     left = Math.max(margin, Math.min(left, window.innerWidth - popW - margin));
