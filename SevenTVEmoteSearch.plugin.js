@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.7
+ * @version 0.9.8
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -156,6 +156,17 @@ module.exports = class SevenTVEmoteSearch {
     } catch {
       return null;
     }
+  }
+
+  // BetterDiscord stores plugin data in `plugins/<plugin file name>.config.json`
+  // on disk, which (unlike localStorage) is guaranteed to survive restarts.
+  getPluginDataName() {
+    const filename = this.getSelfAddon()?.filename;
+    if (filename) {
+      const base = String(filename).replace(/\.plugin\.js$/i, "");
+      if (base) return base;
+    }
+    return "SevenTVEmoteSearch";
   }
 
   parseVersionFromSource(source) {
@@ -838,15 +849,7 @@ module.exports = class SevenTVEmoteSearch {
     }
 
     // Native picker width is remembered between opens; mirror that behavior.
-    let savedWidth = NaN;
-    try {
-      savedWidth = Number.parseInt(
-        localStorage.getItem(POPOUT_WIDTH_STORAGE_KEY),
-        10,
-      );
-    } catch {
-      // ignore
-    }
+    let savedWidth = this.readStoredPopoutWidth();
     // Fall back to the in-memory width (e.g. if storage is unavailable).
     if (!Number.isFinite(savedWidth)) savedWidth = this._popoutWidth;
 
@@ -1774,6 +1777,34 @@ module.exports = class SevenTVEmoteSearch {
     this._lastAnchor = null;
   }
 
+  readStoredPopoutWidth() {
+    // Prefer BetterDiscord's on-disk data store: localStorage can be reset by
+    // the client, which loses the width after a restart.
+    try {
+      const stored = BdApi.Data.load(
+        this.getPluginDataName(),
+        POPOUT_WIDTH_STORAGE_KEY,
+      );
+      const width =
+        typeof stored === "number" ? stored : Number.parseInt(stored, 10);
+      if (Number.isFinite(width) && width > 0) return width;
+    } catch {
+      // ignore
+    }
+
+    try {
+      const width = Number.parseInt(
+        localStorage.getItem(POPOUT_WIDTH_STORAGE_KEY),
+        10,
+      );
+      if (Number.isFinite(width) && width > 0) return width;
+    } catch {
+      // ignore
+    }
+
+    return null;
+  }
+
   savePopoutWidth() {
     const pop = this._popoutEl;
     if (!pop) return;
@@ -1784,7 +1815,20 @@ module.exports = class SevenTVEmoteSearch {
       );
       if (width > 0) {
         this._popoutWidth = width;
-        localStorage.setItem(POPOUT_WIDTH_STORAGE_KEY, String(width));
+        try {
+          BdApi.Data.save(
+            this.getPluginDataName(),
+            POPOUT_WIDTH_STORAGE_KEY,
+            width,
+          );
+        } catch {
+          // ignore
+        }
+        try {
+          localStorage.setItem(POPOUT_WIDTH_STORAGE_KEY, String(width));
+        } catch {
+          // ignore
+        }
       }
     } catch {
       // ignore
@@ -1951,6 +1995,21 @@ module.exports = class SevenTVEmoteSearch {
   }
 
   loadFavorites() {
+    // Prefer BetterDiscord's on-disk data store so favorites survive restarts.
+    // Existing installs keep working via the localStorage fallback.
+    try {
+      const stored = BdApi.Data.load(
+        this.getPluginDataName(),
+        FAVORITES_STORAGE_KEY,
+      );
+      if (stored && typeof stored === "object" && Object.keys(stored).length) {
+        this.log(`Loaded ${Object.keys(stored).length} favorites from BD data`);
+        return stored;
+      }
+    } catch (e) {
+      this.log("Failed to load favorites from BD data:", e);
+    }
+
     try {
       const data = localStorage.getItem(FAVORITES_STORAGE_KEY);
       this.log("Loading favorites from storage:", data);
@@ -1965,11 +2024,23 @@ module.exports = class SevenTVEmoteSearch {
   }
 
   saveFavorites() {
+    const favorites = this._favorites ?? {};
+
     try {
-      const json = JSON.stringify(this._favorites);
+      BdApi.Data.save(
+        this.getPluginDataName(),
+        FAVORITES_STORAGE_KEY,
+        favorites,
+      );
+    } catch (e) {
+      this.log("Failed to save favorites to BD data:", e);
+    }
+
+    try {
+      const json = JSON.stringify(favorites);
       localStorage.setItem(FAVORITES_STORAGE_KEY, json);
       this.log(
-        `Saved ${Object.keys(this._favorites).length} favorites to storage`,
+        `Saved ${Object.keys(favorites).length} favorites to storage`,
       );
     } catch (e) {
       this.log("Failed to save favorites:", e);
