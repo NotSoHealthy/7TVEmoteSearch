@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.2
+ * @version 0.9.3
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -11,6 +11,9 @@ const PLUGIN_NAME = "7TV Emote Search";
 const SEVENTV_GQL_ENDPOINT = "https://7tv.io/v3/gql";
 const DEFAULT_PAGE_SIZE = 30;
 const FAVORITES_STORAGE_KEY = "seventv_favorites";
+const POPOUT_WIDTH_STORAGE_KEY = "seventv_popout_width";
+const POPOUT_MIN_WIDTH = 498; // native expression picker minimum
+const POPOUT_MAX_HEIGHT = 600; // native expression picker default height
 
 // BetterDiscord's built-in addon updater only checks plugins that are listed
 // in its official addon store; it ignores `@updateUrl`. So the plugin checks
@@ -332,10 +335,11 @@ module.exports = class SevenTVEmoteSearch {
         display: flex;
         flex-direction: column;
         box-sizing: border-box;
-        width: 520px;
+        width: 498px;
+        min-width: 498px;
         max-width: calc(100vw - 16px);
-        /* Keep a stable size across tabs/empty states (matches native picker). */
-        height: min(560px, 72vh);
+        /* Native picker defaults to 600px tall, capped above the composer. */
+        height: 600px;
         max-height: calc(100vh - 16px);
         overflow: hidden;
         padding: 10px;
@@ -343,6 +347,37 @@ module.exports = class SevenTVEmoteSearch {
         border-radius: var(--stv-radius);
         box-shadow: var(--stv-shadow-border), var(--stv-shadow);
         color: var(--stv-text);
+      }
+
+      /* The GIF picker can be widened by dragging its inner edge. */
+      .seventv-resize-handle {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 10px;
+        height: 100%;
+        cursor: ew-resize;
+        touch-action: none;
+        z-index: 2;
+      }
+
+      .seventv-resize-handle::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 3px;
+        width: 4px;
+        height: 32px;
+        margin-top: -16px;
+        border-radius: 2px;
+        background: var(--stv-border-strong);
+        opacity: 0;
+        transition: opacity 0.15s;
+      }
+
+      .seventv-popout:hover .seventv-resize-handle::after,
+      .seventv-resize-handle:hover::after {
+        opacity: 0.8;
       }
 
       .seventv-tabs {
@@ -780,6 +815,31 @@ module.exports = class SevenTVEmoteSearch {
     if (theme.local) {
       for (const themeClass of theme.classes) pop.classList.add(themeClass);
     }
+
+    // Native picker width is remembered between opens; mirror that behavior.
+    try {
+      const savedWidth = Number.parseInt(
+        localStorage.getItem(POPOUT_WIDTH_STORAGE_KEY),
+        10,
+      );
+      if (Number.isFinite(savedWidth)) {
+        const clamped = Math.min(
+          Math.max(savedWidth, POPOUT_MIN_WIDTH),
+          window.innerWidth - 16,
+        );
+        pop.style.width = `${clamped}px`;
+      }
+    } catch {
+      // ignore
+    }
+
+    const resizeHandle = document.createElement("div");
+    resizeHandle.className = "seventv-resize-handle";
+    resizeHandle.title = "Drag to resize";
+    resizeHandle.addEventListener("pointerdown", (e) =>
+      this.startPopoutResize(e),
+    );
+    pop.appendChild(resizeHandle);
 
     const tabsContainer = document.createElement("div");
     tabsContainer.className = "seventv-tabs";
@@ -1670,6 +1730,49 @@ module.exports = class SevenTVEmoteSearch {
     this._lastAnchor = null;
   }
 
+  startPopoutResize(e) {
+    const pop = this._popoutEl;
+    if (!pop) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startWidth = pop.getBoundingClientRect().width;
+    const maxWidth = Math.max(POPOUT_MIN_WIDTH, window.innerWidth - 16);
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+
+    const onMove = (event) => {
+      // Handle lives on the left edge; dragging left widens the popout.
+      const next = Math.min(
+        maxWidth,
+        Math.max(POPOUT_MIN_WIDTH, startWidth + (startX - event.clientX)),
+      );
+      pop.style.width = `${next}px`;
+      this.positionPopout();
+    };
+
+    const onUp = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+
+      try {
+        const width = Math.round(pop.getBoundingClientRect().width);
+        localStorage.setItem(POPOUT_WIDTH_STORAGE_KEY, String(width));
+      } catch {
+        // ignore
+      }
+    };
+
+    document.body.style.cursor = "ew-resize";
+    document.body.style.userSelect = "none";
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+  }
+
   positionPopout() {
     const pop = this._popoutEl;
     const anchorEl = this._lastAnchor;
@@ -1677,19 +1780,29 @@ module.exports = class SevenTVEmoteSearch {
 
     const r = anchorEl.getBoundingClientRect();
     const margin = 8;
+    const topGap = 16;
+
+    // Mirror the native expression picker: default 600px tall, but never more
+    // than the space above the composer (leaving an 8px gap to the button and
+    // 16px from the top of the window).
+    const availableHeight = Math.max(0, r.top - margin - topGap);
+    const targetHeight = Math.max(
+      160,
+      Math.min(POPOUT_MAX_HEIGHT, availableHeight),
+    );
+    pop.style.height = `${targetHeight}px`;
 
     // Measure current size (after content/images load)
     const popRect = pop.getBoundingClientRect();
     const popW = popRect.width || pop.offsetWidth;
     const popH = popRect.height || pop.offsetHeight;
 
-    // Prefer above; if not enough room, prefer below.
-    const spaceAbove = r.top - margin;
-    const spaceBelow = window.innerHeight - r.bottom - margin;
-
-    const placeBelow = spaceBelow > spaceAbove;
-    let top = placeBelow ? r.bottom + margin : r.top - popH - margin;
+    // Bottom edge sits just above the button (8px gap), like the native picker.
+    let top = r.top - margin - popH;
     let left = r.right - popW;
+
+    // If there isn't enough space above, place it below the anchor instead.
+    if (top < margin) top = r.bottom + margin;
 
     // Clamp to viewport
     left = Math.max(margin, Math.min(left, window.innerWidth - popW - margin));
