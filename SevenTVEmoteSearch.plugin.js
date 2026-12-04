@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.3
+ * @version 0.9.4
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -14,6 +14,8 @@ const FAVORITES_STORAGE_KEY = "seventv_favorites";
 const POPOUT_WIDTH_STORAGE_KEY = "seventv_popout_width";
 const POPOUT_MIN_WIDTH = 498; // native expression picker minimum
 const POPOUT_MAX_HEIGHT = 600; // native expression picker default height
+const GRID_DESIRED_ITEM_WIDTH = 90;
+const GRID_MAX_COLUMNS = 10;
 
 // BetterDiscord's built-in addon updater only checks plugins that are listed
 // in its official addon store; it ignores `@updateUrl`. So the plugin checks
@@ -437,6 +439,7 @@ module.exports = class SevenTVEmoteSearch {
 
       .seventv-results {
         display: grid;
+        /* Overridden with a computed column count as the popout is resized. */
         grid-template-columns: repeat(5, 1fr);
         grid-auto-rows: max-content;
         align-content: start;
@@ -558,6 +561,13 @@ module.exports = class SevenTVEmoteSearch {
 
       .seventv-star.seventv-star-active {
         color: var(--text-feedback-warning, var(--status-warning-text, #f0b232));
+      }
+
+      .seventv-emote-img {
+        display: block;
+        width: 100%;
+        aspect-ratio: 1 / 1;
+        object-fit: contain;
       }
 
       .seventv-emote-name {
@@ -1199,8 +1209,7 @@ module.exports = class SevenTVEmoteSearch {
     }
 
     const img = document.createElement("img");
-    img.width = 48;
-    img.height = 48;
+    img.className = "seventv-emote-img";
     img.loading = "lazy";
     img.alt = emote?.name ?? "";
     img.src = id ? `https://cdn.7tv.app/emote/${id}/2x.webp` : "";
@@ -1756,6 +1765,7 @@ module.exports = class SevenTVEmoteSearch {
     const onUp = () => {
       document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
       document.body.style.cursor = previousCursor;
       document.body.style.userSelect = previousUserSelect;
 
@@ -1771,6 +1781,25 @@ module.exports = class SevenTVEmoteSearch {
     document.body.style.userSelect = "none";
     document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
+  }
+
+  updateGridLayout(popWidth) {
+    const pop = this._popoutEl;
+    const results = pop?.querySelector(".seventv-results");
+    if (!results) return;
+
+    // 20px horizontal padding + ~8px scrollbar, matching the native picker's
+    // "desired item width / max columns" approach to responsive grids.
+    const available = Math.max(0, popWidth - 28);
+    const columns = Math.max(
+      1,
+      Math.min(
+        GRID_MAX_COLUMNS,
+        Math.floor(available / GRID_DESIRED_ITEM_WIDTH) || 1,
+      ),
+    );
+    results.style.gridTemplateColumns = `repeat(${columns}, 1fr)`;
   }
 
   positionPopout() {
@@ -1796,6 +1825,8 @@ module.exports = class SevenTVEmoteSearch {
     const popRect = pop.getBoundingClientRect();
     const popW = popRect.width || pop.offsetWidth;
     const popH = popRect.height || pop.offsetHeight;
+
+    this.updateGridLayout(popW);
 
     // Bottom edge sits just above the button (8px gap), like the native picker.
     let top = r.top - margin - popH;
