@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.8.0
+ * @version 0.9.0
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + pagination.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -11,6 +11,14 @@ const PLUGIN_NAME = "7TV Emote Search";
 const SEVENTV_GQL_ENDPOINT = "https://7tv.io/v3/gql";
 const DEFAULT_PAGE_SIZE = 30;
 const FAVORITES_STORAGE_KEY = "seventv_favorites";
+
+// BetterDiscord's built-in addon updater only checks plugins that are listed
+// in its official addon store; it ignores `@updateUrl`. So the plugin checks
+// its own update URL and offers to install new versions itself.
+const PLUGIN_UPDATE_URL =
+  "https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js";
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const UPDATE_INITIAL_DELAY_MS = 3000;
 
 module.exports = class SevenTVEmoteSearch {
   start() {
@@ -62,6 +70,8 @@ module.exports = class SevenTVEmoteSearch {
 
     // DOM fallback (works even when Webpack modules can't be found)
     this.startDomFallback();
+
+    this.startUpdateChecker();
   }
 
   stop() {
@@ -100,6 +110,161 @@ module.exports = class SevenTVEmoteSearch {
   log(...args) {
     // keep it simple; shows up in DevTools console
     console.log(`[${PLUGIN_NAME}]`, ...args);
+  }
+
+  startUpdateChecker() {
+    const check = () => this.checkForUpdates();
+
+    const initial = setTimeout(check, UPDATE_INITIAL_DELAY_MS);
+    const interval = setInterval(check, UPDATE_CHECK_INTERVAL_MS);
+
+    this._cleanup.push(() => {
+      clearTimeout(initial);
+      clearInterval(interval);
+    });
+  }
+
+  getSelfAddon() {
+    try {
+      return (
+        BdApi.Plugins.get(PLUGIN_NAME) ||
+        BdApi.Plugins.getAll().find((addon) => addon.name === PLUGIN_NAME)
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  parseVersionFromSource(source) {
+    const match = String(source).match(
+      /@version\s+([0-9]+(?:\.[0-9]+)*(?:[-+][0-9A-Za-z.-]+)?)/,
+    );
+    return match?.[1] ?? null;
+  }
+
+  compareVersions(a, b) {
+    const toParts = (value) =>
+      String(value)
+        .trim()
+        .replace(/^v/i, "")
+        .split(/[.+-]/)
+        .map((part) => {
+          const num = Number.parseInt(part, 10);
+          return Number.isNaN(num) ? 0 : num;
+        });
+
+    const left = toParts(a);
+    const right = toParts(b);
+    const length = Math.max(left.length, right.length);
+
+    for (let i = 0; i < length; i += 1) {
+      const l = left[i] ?? 0;
+      const r = right[i] ?? 0;
+      if (l !== r) return l > r ? 1 : -1;
+    }
+
+    return 0;
+  }
+
+  async fetchUpdateSource() {
+    const res = await fetch(`${PLUGIN_UPDATE_URL}?t=${Date.now()}`, {
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.text();
+  }
+
+  async checkForUpdates() {
+    const addon = this.getSelfAddon();
+    if (!addon?.version) return;
+
+    try {
+      const source = await this.fetchUpdateSource();
+      const remoteVersion = this.parseVersionFromSource(source);
+      if (!remoteVersion) throw new Error("Could not parse remote version");
+
+      if (this.compareVersions(remoteVersion, addon.version) <= 0) return;
+
+      this._updatePromptedVersions ??= new Set();
+      if (this._updatePromptedVersions.has(remoteVersion)) return;
+      this._updatePromptedVersions.add(remoteVersion);
+
+      this.promptUpdate(remoteVersion, addon.version);
+    } catch (e) {
+      this.log("Update check failed:", e);
+    }
+  }
+
+  promptUpdate(remoteVersion, localVersion) {
+    try {
+      BdApi.UI.showConfirmationModal(
+        "7TV Emote Search Update",
+        `Version ${remoteVersion} is available (you have ${localVersion}). Update now?`,
+        {
+          confirmText: "Update Now",
+          cancelText: "Later",
+          onConfirm: () => this.applyUpdate(remoteVersion),
+        },
+      );
+    } catch (e) {
+      this.log("Failed to show update prompt:", e);
+    }
+  }
+
+  async applyUpdate(expectedVersion) {
+    try {
+      const source = await this.fetchUpdateSource();
+      const remoteVersion = this.parseVersionFromSource(source);
+
+      if (!remoteVersion) throw new Error("Downloaded file has no version");
+      if (this.compareVersions(remoteVersion, expectedVersion) < 0) {
+        throw new Error("Downloaded update is older than expected");
+      }
+      if (
+        !/@name\s+7TV Emote Search/.test(source) ||
+        !/module\.exports\s*=/.test(source)
+      ) {
+        throw new Error("Downloaded file does not look like this plugin");
+      }
+
+      const addon = this.getSelfAddon();
+      const filename = addon?.filename || "SevenTVEmoteSearch.plugin.js";
+      const folder = BdApi.Plugins.folder;
+
+      if (!folder) throw new Error("Could not locate plugins folder");
+
+      // Loaded lazily so the plugin still starts if Node access is disabled.
+      const path = require("path");
+      const fs = require("fs");
+      const target = path.join(folder, filename);
+
+      // Keep a backup of the previous file in case the new one has issues.
+      if (fs.existsSync(target)) {
+        fs.writeFileSync(`${target}.bak`, fs.readFileSync(target));
+      }
+      fs.writeFileSync(target, source, "utf8");
+
+      BdApi.UI.showToast(`Updated to v${remoteVersion}. Reloading…`, {
+        type: "success",
+      });
+
+      setTimeout(() => {
+        try {
+          BdApi.Plugins.reload(PLUGIN_NAME);
+        } catch (e) {
+          this.log("Reload after update failed:", e);
+        }
+      }, 750);
+    } catch (e) {
+      this.log("Update failed:", e);
+      try {
+        BdApi.UI.showToast("Update failed. Check the console for details.", {
+          type: "error",
+        });
+      } catch {
+        // ignore
+      }
+    }
   }
 
   injectStyles() {
