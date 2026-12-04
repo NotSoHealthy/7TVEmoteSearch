@@ -1,7 +1,7 @@
 /**
  * @name 7TV Emote Search
  * @author NotSoHealthy
- * @version 0.9.9
+ * @version 0.9.10
  * @description Adds a 7TV button next to the GIF button that opens an anchored popout with emote search + infinite scrolling.
  * @source https://github.com/NotSoHealthy/7TVEmoteSearch
  * @updateUrl https://raw.githubusercontent.com/NotSoHealthy/7TVEmoteSearch/main/SevenTVEmoteSearch.plugin.js
@@ -471,14 +471,18 @@ module.exports = class SevenTVEmoteSearch {
 
       .seventv-results {
         display: grid;
-        /* Overridden with a computed column count as the popout is resized. */
-        grid-template-columns: repeat(5, 1fr);
+        /* Overridden with a computed column count as the popout is resized.
+           minmax(0, 1fr) is important: a plain 1fr track has an automatic
+           min-content floor, so a single long emote name could widen its
+           column and push the whole grid into horizontal overflow. */
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         grid-auto-rows: max-content;
         align-content: start;
         gap: 8px;
         flex: 1 1 auto;
         min-height: 0;
         margin-top: 10px;
+        overflow-x: hidden;
         overflow-y: auto;
         scrollbar-color: var(--stv-scrollbar) var(--stv-scrollbar-track);
         scrollbar-width: thin;
@@ -536,11 +540,13 @@ module.exports = class SevenTVEmoteSearch {
         flex-direction: column;
         align-items: center;
         gap: 6px;
+        min-width: 0;
         padding: 6px;
         border: 1px solid var(--stv-border);
         border-radius: var(--stv-radius-cell);
         background: var(--stv-surface);
         user-select: none;
+        overflow: hidden;
         transition: background-color 0.15s, border-color 0.15s;
       }
 
@@ -583,15 +589,20 @@ module.exports = class SevenTVEmoteSearch {
       .seventv-emote-img {
         display: block;
         width: 100%;
+        max-width: 100%;
+        height: auto;
         aspect-ratio: 1 / 1;
         object-fit: contain;
       }
 
       .seventv-emote-name {
+        width: 100%;
+        min-width: 0;
         max-width: 100%;
         overflow: hidden;
         color: var(--stv-text);
         font-size: 11px;
+        text-align: center;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
@@ -1981,7 +1992,7 @@ module.exports = class SevenTVEmoteSearch {
         Math.floor(available / GRID_DESIRED_ITEM_WIDTH) || 1,
       ),
     );
-    results.style.gridTemplateColumns = `repeat(${columns}, 1fr)`;
+    results.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
   }
 
   // Find the message composer box that Discord itself anchors the native
